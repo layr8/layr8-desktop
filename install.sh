@@ -108,11 +108,15 @@ field() {
 # Where the app goes: the Applications folder every account shares, which Finder and Launchpad show first, and which an admin
 # account writes with no password (so the app's own update replaces it in place the same way). An account that cannot write
 # it (a standard account) gets its own ~/Applications, and the last line says so. An earlier copy in ~/Applications is
-# removed once the new app is in place, so there is never a second Layr8.app.
+# removed once the new app is in place, so there is never a second Layr8.app. An account that cannot write the shared folder
+# but finds the app already there installs nothing and says an administrator must update it (decided by the owner, 2026-12-03).
 make_work() {
   shared="${LAYR8_APPLICATIONS:-/Applications}"
   home_apps="$HOME/Applications"
   if [ -d "$shared" ] && [ -w "$shared" ]; then dest="$shared"; else dest="$home_apps"; fi
+  if [ "$dest" != "$shared" ] && [ -e "$shared/$APP_NAME" ]; then
+    die "Layr8 is installed at $shared/$APP_NAME, which this account cannot change. Nothing was installed. An administrator must update $shared/$APP_NAME."
+  fi
   # the copy in ~/Applications, when the app is going somewhere else (empty when it is not)
   earlier=""
   if [ "$dest" != "$home_apps" ] && [ -e "$home_apps/$APP_NAME" ] && ! [ "$home_apps/$APP_NAME" -ef "$dest/$APP_NAME" ]; then
