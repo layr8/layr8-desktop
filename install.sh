@@ -23,6 +23,7 @@
 #                         ~/Library/Application Support/Layr8/update-channel.json, so the app's own update check follows it.
 #   LAYR8_ALLOW_DOWNGRADE=1  install over a newer Layr8.app (a person who knows why)
 #   LAYR8_NO_OPEN=1          do not open the app afterwards
+#   LAYR8_APPLICATIONS       the Applications folder every account shares (default /Applications); a scripted run names its own
 set -eu
 
 PRODUCT="io.layr8.desktop.internal"
@@ -103,8 +104,24 @@ field() {
 # The private work folder is made next to the destination, on the same volume, so that the final move is one atomic rename
 # and a failure cannot leave half an app (a mv across volumes copies). From here on a signal ends the run (exit 1), and every
 # exit, a signal's included, goes through on_exit.
+#
+# Where the app goes: the Applications folder every account shares, which Finder and Launchpad show first, and which an admin
+# account writes with no password (so the app's own update replaces it in place the same way). An account that cannot write
+# it (a standard account) gets its own ~/Applications, and the last line says so. An earlier copy in ~/Applications is
+# removed once the new app is in place, so there is never a second Layr8.app. An account that cannot write the shared folder
+# but finds the app already there installs nothing and says an administrator must update it (decided by the owner, 2026-12-03).
 make_work() {
-  dest="$HOME/Applications"
+  shared="${LAYR8_APPLICATIONS:-/Applications}"
+  home_apps="$HOME/Applications"
+  if [ -d "$shared" ] && [ -w "$shared" ]; then dest="$shared"; else dest="$home_apps"; fi
+  if [ "$dest" != "$shared" ] && [ -e "$shared/$APP_NAME" ]; then
+    die "Layr8 is installed at $shared/$APP_NAME, which this account cannot change. Nothing was installed. An administrator must update $shared/$APP_NAME."
+  fi
+  # the copy in ~/Applications, when the app is going somewhere else (empty when it is not)
+  earlier=""
+  if [ "$dest" != "$home_apps" ] && [ -e "$home_apps/$APP_NAME" ] && ! [ "$home_apps/$APP_NAME" -ef "$dest/$APP_NAME" ]; then
+    earlier="$home_apps/$APP_NAME"
+  fi
   old=""
   mkdir -p "$dest" || die "could not make $dest"
   work="$(mktemp -d "$dest/.layr8-install.XXXXXX")" || die "could not make a private folder"
@@ -148,6 +165,19 @@ swap_in() {
   fi
   [ -z "$old" ] || rm -rf "$old"
   old=""
+}
+
+# The earlier copy in ~/Applications, once the new app is in place elsewhere. It is renamed first (one rename, so a stop
+# part-way leaves a hidden folder that is not an app, never half a Layr8.app), then removed. A failure here says so and
+# leaves the new app installed.
+remove_earlier() {
+  gone="$home_apps/.$APP_NAME.removing-$$"
+  if mv "$earlier" "$gone" 2>/dev/null; then
+    rm -rf "$gone" || echo "install: could not finish removing $gone; remove it" >&2
+    echo "Removed the earlier copy at $earlier"
+  else
+    echo "install: could not remove the earlier copy at $earlier; remove it, so only $dest/$APP_NAME is left" >&2
+  fi
 }
 
 # The whole run is one function called on the last line: a download cut anywhere is a syntax error (or defines it and
@@ -267,15 +297,17 @@ main() {
   cmp -s "$work/canonical.json" "$work/release.json" || die "the signed manifest is not in the canonical form (an extra field, other spacing or a duplicate key)"
 
   # not over a newer app, and not over one whose version cannot be read: "did not read" is not "nothing to protect"
-  if [ -e "$dest/$APP_NAME" ] && [ "${LAYR8_ALLOW_DOWNGRADE:-}" != "1" ]; then
-    installed_version="$(defaults read "$dest/$APP_NAME/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
+  # Both copies count: the earlier one in ~/Applications is removed below, so a newer one there must not be lost either.
+  for installed in "$dest/$APP_NAME" "$earlier"; do
+    [ -n "$installed" ] && [ -e "$installed" ] && [ "${LAYR8_ALLOW_DOWNGRADE:-}" != "1" ] || continue
+    installed_version="$(defaults read "$installed/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
     c="$(semver_cmp "$version" "$installed_version")"
     case "$c" in
       1) : ;;
       0 | -1) die "the installed app is $installed_version, which is not older than $version; nothing was changed (LAYR8_ALLOW_DOWNGRADE=1 overrides)" ;;
-      *) die "could not read the version of the installed app at $dest/$APP_NAME (read ${installed_version:-nothing}); nothing was changed (LAYR8_ALLOW_DOWNGRADE=1 overrides)" ;;
+      *) die "could not read the version of the installed app at $installed (read ${installed_version:-nothing}); nothing was changed (LAYR8_ALLOW_DOWNGRADE=1 overrides)" ;;
     esac
-  fi
+  done
 
   # ---- 4. the zip -------------------------------------------------------------------------------------------------------
   curl $PROTO -fsSL "$base/$zipname" -o "$work/$zipname" || die "could not download $zipname"
@@ -306,6 +338,8 @@ main() {
 
   echo "Installed Layr8 $version ($channel channel) to $dest/$APP_NAME"
   echo "  signed by release key $signer; $zipname sha256:$got_sha"
+  [ -z "$earlier" ] || remove_earlier
+  [ "$dest" = "$shared" ] || echo "$shared cannot be written by this account, so Layr8 is in your own Applications folder: $dest/$APP_NAME"
   [ "${LAYR8_NO_OPEN:-}" = "1" ] || open "$dest/$APP_NAME"
 }
 
